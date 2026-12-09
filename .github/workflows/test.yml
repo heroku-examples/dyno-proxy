@@ -3,6 +3,9 @@ name: Test Dyno Proxy (All Commits)
 on:
   push:
 
+permissions:
+  contents: read
+
 jobs:
 
   test:
