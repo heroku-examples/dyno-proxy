@@ -11,6 +11,13 @@ type RouteModel struct {
 	// route's own target (http://localhost:APP_PORT).
 	DefaultServiceURL string
 
+	// TunnelURL, when set, is the local tunnel broker (see package tunnel).
+	// The reserved tunnel API path is routed to it.
+	TunnelURL string
+
+	// TunnelPathPrefix is the path prefix routed to TunnelURL.
+	TunnelPathPrefix string
+
 	// Dashboard describes the reserved admin dashboard route
 	// (/.dyno-proxy/traefik).
 	Dashboard DashboardRoute

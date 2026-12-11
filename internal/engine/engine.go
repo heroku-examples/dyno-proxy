@@ -16,6 +16,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,6 +26,7 @@ import (
 	"github.com/heroku-examples/dyno-proxy/internal/config"
 	"github.com/heroku-examples/dyno-proxy/internal/supervisor"
 	"github.com/heroku-examples/dyno-proxy/internal/traefik"
+	"github.com/heroku-examples/dyno-proxy/internal/tunnel"
 )
 
 // Config is the resolved input to a single engine run. main() populates it from
@@ -78,6 +81,10 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	logf := newLogger(r.renderOpts.LogLevel, r.renderOpts.LogFormat)
+
+	if err := r.startTunnel(ctx, logf); err != nil {
+		return err
+	}
 
 	// Make the bundled local plugins discoverable by Traefik before it
 	// starts (Traefik resolves a full-import-path moduleName under
@@ -264,6 +271,42 @@ func (r *resolved) render() (traefik.Rendered, error) {
 	model := r.model
 	model.Routes = routes
 	return traefik.Render(model, r.renderOpts)
+}
+
+// startTunnel starts the local tunnel broker when DYNO_PROXY_TUNNEL_SECRET is
+// set. It listens on a loopback port that routes can target as
+// http://localhost:$DYNO_PROXY_TUNNEL_PORT, and the tunnel API path is routed
+// to it.
+func (r *resolved) startTunnel(ctx context.Context, logf func(level, msg string)) error {
+	secret := r.getenv("DYNO_PROXY_TUNNEL_SECRET")
+	if secret == "" {
+		return nil
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("engine: tunnel listener: %w", err)
+	}
+	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+
+	srv := &http.Server{Handler: tunnel.NewBroker(secret)}
+	go srv.Serve(ln)
+	go func() {
+		<-ctx.Done()
+		srv.Close()
+	}()
+	logf("info", "tunnel broker listening on 127.0.0.1:"+port)
+
+	base := r.getenv
+	r.getenv = func(key string) string {
+		if key == "DYNO_PROXY_TUNNEL_PORT" {
+			return port
+		}
+		return base(key)
+	}
+	r.renderOpts.Getenv = r.getenv
+	r.model.TunnelURL = "http://127.0.0.1:" + port
+	r.model.TunnelPathPrefix = tunnel.APIPrefix
+	return nil
 }
 
 func fileExists(path string) bool {

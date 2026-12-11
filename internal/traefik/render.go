@@ -57,6 +57,7 @@ func Render(model config.RouteModel, opts Options) (Rendered, error) {
 	st.addPercentageRoutes(percentageRoutes)
 
 	st.addDashboardAndMetrics(model)
+	st.addTunnel(model)
 
 	// Assemble dynamic config (routers/services/middlewares). Empty sections are
 	// omitted: Traefik's file provider rejects a standalone empty middlewares (or
@@ -265,6 +266,27 @@ func (st *renderState) addPercentageRoutes(routes []config.Route) {
 			st.routers[experimentRouter] = rtr
 		}
 		groupIndex++
+	}
+}
+
+// addTunnel routes the tunnel API path to the local tunnel broker, which
+// authenticates callers itself.
+func (st *renderState) addTunnel(model config.RouteModel) {
+	if model.TunnelURL == "" || model.TunnelPathPrefix == "" {
+		return
+	}
+	st.services["tunnel"] = &service{
+		LoadBalancer: &loadBalancer{
+			PassHostHeader: false,
+			Strategy:       "p2c",
+			Servers:        []server{{URL: model.TunnelURL}},
+		},
+	}
+	st.routers["tunnel"] = &router{
+		Rule:        fmt.Sprintf("PathPrefix(`%s`)", model.TunnelPathPrefix),
+		Service:     "tunnel",
+		EntryPoints: []string{"web"},
+		Priority:    intPtr(100),
 	}
 }
 
