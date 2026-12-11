@@ -6,7 +6,9 @@ name: Build Binaries and Publish Buildpack
 # Cloud Native Buildpack image on the GitHub Container Registry (ghcr.io), tagged
 # with a unique per-commit version (<commit count>.<short sha>). The moving
 # :latest tag is only updated on pushes to main. On main, the classic buildpack
-# tarball (dyno-proxy-buildpack.tgz) is also attached to a GitHub Release.
+# tarball (dyno-proxy-buildpack.tgz) is also attached to a GitHub Release. On
+# other branches, the image gets a moving branch-<name> tag and the tarball a
+# branch-<name> prerelease, so a branch can be installed without merging.
 
 on:
   push:
@@ -93,6 +95,15 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: crane tag ${{ steps.img.outputs.name }}:${{ steps.img.outputs.tag }} latest
 
+      - name: Tag the image for this branch (branches only)
+        # A moving branch-<name> tag, so another repo can pin to this branch's build.
+        if: startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main'
+        env:
+          IMAGE: ${{ steps.img.outputs.name }}
+          TAG: ${{ steps.img.outputs.tag }}
+          BRANCH: ${{ github.ref_name }}
+        run: crane tag "$IMAGE:$TAG" "branch-${BRANCH//[^a-zA-Z0-9._-]/-}"
+
       - name: Package classic buildpack tarball
         run: make buildpack-tarball
 
@@ -106,3 +117,16 @@ jobs:
           gh release create "$TAG" dyno-proxy-buildpack.tgz \
             --title "$TAG" --target "$GITHUB_SHA" --latest \
             --notes "Classic buildpack: \`heroku buildpacks:add https://github.com/${{ github.repository }}/releases/download/${TAG}/dyno-proxy-buildpack.tgz\`"
+
+      - name: Upload tarball to a branch prerelease (branches only)
+        # branch-<name> is replaced on every push; it is never the latest release.
+        if: startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          tag="branch-${BRANCH//[^a-zA-Z0-9._-]/-}"
+          gh release delete "$tag" --cleanup-tag --yes || true
+          gh release create "$tag" dyno-proxy-buildpack.tgz --prerelease --target "$GITHUB_SHA" --title "$tag" \
+            --notes "Branch build of \`$BRANCH\`: \`heroku buildpacks:add https://github.com/${REPO}/releases/download/${tag}/dyno-proxy-buildpack.tgz\`"

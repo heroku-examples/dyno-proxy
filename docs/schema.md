@@ -39,6 +39,39 @@ restart.
 > Traefik's version check and anonymous usage
 > reporting are disabled.
 
+### Local tunnel
+
+A `[tunnel]` table with a `secret` turns on a small broker, read once at startup.
+Each developer machine gets its own tunnel: a route sets the
+`X-Dyno-Proxy-Tunnel` header to the tunnel's name, so only that machine serves
+the route's requests.
+
+```toml
+[tunnel]
+secret = "a-long-random-string"
+
+[[routes]]
+to = "http://localhost:$DYNO_PROXY_TUNNEL_PORT"
+  [routes.header]
+  x-xp = "alice"
+  [[routes.set]]
+  header = "X-Dyno-Proxy-Tunnel"
+  value = "alice"
+```
+
+The broker listens on a loopback port, exported to route config as
+`DYNO_PROXY_TUNNEL_PORT`. A route to `http://localhost:$DYNO_PROXY_TUNNEL_PORT`
+is served by a client connected to the broker, not by an upstream on the dyno.
+The client (the `heroku xp:local` command) long-polls
+`/.dyno-proxy/tunnel/poll?tunnel=<name>` for requests, forwards each to its
+local app and posts the response to `/.dyno-proxy/tunnel/respond/<id>`. Both
+calls need `Authorization: Bearer <secret>`; the secret is shared by every
+tunnel. With no client connected to a route's tunnel, its requests get a 502.
+
+Limits: request and response bodies are buffered (10 MB cap), websockets and
+streaming are not supported, and the queues are in memory, so it works on a
+single dyno only.
+
 ---
 
 ## project.toml structure
