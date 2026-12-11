@@ -40,3 +40,26 @@ func Load(path string, getenv func(string) string) ([]Route, error) {
 	}
 	return routes, nil
 }
+
+// TunnelSecret returns the `secret` of the `[tunnel]` table in the project.toml
+// at path, or "" when there is none (or no file). A secret turns on the local
+// tunnel broker; see package tunnel.
+func TunnelSecret(path string) (string, error) {
+	content, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+
+	var doc struct {
+		Tunnel struct {
+			Secret string `toml:"secret"`
+		} `toml:"tunnel"`
+	}
+	if err := toml.Unmarshal(content, &doc); err != nil {
+		return "", fmt.Errorf("failed to parse %s: %v", FileName, err)
+	}
+	return doc.Tunnel.Secret, nil
+}

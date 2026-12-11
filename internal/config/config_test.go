@@ -387,3 +387,20 @@ path = "/b"
 		}
 	}
 }
+
+func TestTunnelSecret(t *testing.T) {
+	for name, tc := range map[string]struct{ content, want string }{
+		"set":      {"[[routes]]\npath = \"/a\"\n\n[tunnel]\nsecret = \"s3\"\n", "s3"},
+		"no table": {"[[routes]]\npath = \"/a\"\n", ""},
+		"empty":    {"", ""},
+	} {
+		got, err := TunnelSecret(writeProject(t, tc.content))
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got %q, %v; want %q", name, got, err, tc.want)
+		}
+	}
+
+	if got, err := TunnelSecret(filepath.Join(t.TempDir(), "missing.toml")); err != nil || got != "" {
+		t.Errorf("missing file: got %q, %v", got, err)
+	}
+}

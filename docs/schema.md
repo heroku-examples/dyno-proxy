@@ -33,7 +33,6 @@ restart.
 | `DYNO_PROXY_LOG_FORMAT` | Log output format for the proxy and the load balancer. Defaults to text (`key=value` for the proxy, `common` for Traefik); set to `json` for JSON output everywhere. |
 | `DYNO_PROXY_ADMIN_USER`, `DYNO_PROXY_ADMIN_PASSWORD` | Basic-auth credentials for the Traefik dashboard and the Prometheus metrics endpoint. Both must be set; otherwise neither is served. |
 | `DYNO_PROXY_ENCRYPTION_KEY` | AES-256-GCM key used by `set … encrypt` and `catch … decrypt`. |
-| `DYNO_PROXY_TUNNEL_SECRET` | Enables the local tunnel broker, which lets a developer machine serve routed requests (see [Local tunnel](#local-tunnel)). Callers authenticate with this value as a bearer token. |
 
 > The dashboard (`/.dyno-proxy/traefik`) and Prometheus metrics endpoint
 > (`/.dyno-proxy/metrics`) are only served when the admin credentials are set.
@@ -42,18 +41,36 @@ restart.
 
 ### Local tunnel
 
-With `DYNO_PROXY_TUNNEL_SECRET` set, dyno-proxy runs a small broker on a loopback
-port, exported to route config as `DYNO_PROXY_TUNNEL_PORT`. A route with
-`to = "http://localhost:$DYNO_PROXY_TUNNEL_PORT"` is served by whatever client is
-connected to the broker, not by an upstream on the dyno. The client (the `heroku
-xp:local` command) long-polls `/.dyno-proxy/tunnel/poll` for requests, forwards
-each to its local app and posts the response to
-`/.dyno-proxy/tunnel/respond/<id>`. Both calls need `Authorization: Bearer
-<secret>`. With no client connected, routed requests get a 502.
+A `[tunnel]` table with a `secret` turns on a small broker, read once at startup.
+Each developer machine gets its own tunnel: a route sets the
+`X-Dyno-Proxy-Tunnel` header to the tunnel's name, so only that machine serves
+the route's requests.
+
+```toml
+[tunnel]
+secret = "a-long-random-string"
+
+[[routes]]
+to = "http://localhost:$DYNO_PROXY_TUNNEL_PORT"
+  [routes.header]
+  x-xp = "alice"
+  [[routes.set]]
+  header = "X-Dyno-Proxy-Tunnel"
+  value = "alice"
+```
+
+The broker listens on a loopback port, exported to route config as
+`DYNO_PROXY_TUNNEL_PORT`. A route to `http://localhost:$DYNO_PROXY_TUNNEL_PORT`
+is served by a client connected to the broker, not by an upstream on the dyno.
+The client (the `heroku xp:local` command) long-polls
+`/.dyno-proxy/tunnel/poll?tunnel=<name>` for requests, forwards each to its
+local app and posts the response to `/.dyno-proxy/tunnel/respond/<id>`. Both
+calls need `Authorization: Bearer <secret>`; the secret is shared by every
+tunnel. With no client connected to a route's tunnel, its requests get a 502.
 
 Limits: request and response bodies are buffered (10 MB cap), websockets and
-streaming are not supported, and the queue is in memory, so it works on a single
-dyno only.
+streaming are not supported, and the queues are in memory, so it works on a
+single dyno only.
 
 ---
 

@@ -273,12 +273,15 @@ func (r *resolved) render() (traefik.Rendered, error) {
 	return traefik.Render(model, r.renderOpts)
 }
 
-// startTunnel starts the local tunnel broker when DYNO_PROXY_TUNNEL_SECRET is
-// set. It listens on a loopback port that routes can target as
+// startTunnel starts the local tunnel broker when project.toml has a
+// [tunnel] secret. It listens on a loopback port that routes can target as
 // http://localhost:$DYNO_PROXY_TUNNEL_PORT, and the tunnel API path is routed
-// to it.
+// to it. The secret is read once, at startup.
 func (r *resolved) startTunnel(ctx context.Context, logf func(level, msg string)) error {
-	secret := r.getenv("DYNO_PROXY_TUNNEL_SECRET")
+	secret, err := config.TunnelSecret(r.projectPath)
+	if err != nil {
+		return fmt.Errorf("engine: %w", err)
+	}
 	if secret == "" {
 		return nil
 	}

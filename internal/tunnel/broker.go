@@ -5,12 +5,18 @@
 // APIPrefix to it for the tunnel client, and routes matched experiment traffic
 // to it as an ordinary upstream:
 //
-//	GET  APIPrefix/poll          client long-polls for the next request (204 = none yet)
-//	POST APIPrefix/respond/<id>  client delivers that request's response
+//	GET  APIPrefix/poll?tunnel=<t>  client long-polls for the next request (204 = none yet)
+//	POST APIPrefix/respond/<id>     client delivers that request's response
 //
 // Both calls need "Authorization: Bearer <secret>". Any other path is a request
-// to forward: it is queued for a polling client and the broker waits for the
-// response. Bodies are buffered (no streaming or websockets), and the queue is
+// to forward: it is queued for a client polling the same tunnel and the broker
+// waits for the response.
+//
+// Several tunnels can be open at once, one per client machine. A forwarded
+// request names its tunnel in the TunnelHeader header, which the route that
+// sends it here sets (so a caller cannot choose another's); a client names the
+// tunnel it serves in the "tunnel" query parameter of its poll. Requests for a
+// tunnel go only to its own clients. Bodies are buffered (no streaming or websockets), and the queue is
 // in memory, so this suits one dyno.
 package tunnel
 
@@ -29,6 +35,10 @@ import (
 
 // APIPrefix is the path the tunnel client talks to.
 const APIPrefix = "/.dyno-proxy/tunnel"
+
+// TunnelHeader names the tunnel a forwarded request is for. It is removed
+// before the request is handed to the client.
+const TunnelHeader = "X-Dyno-Proxy-Tunnel"
 
 const (
 	maxBody        = 10 << 20
@@ -53,24 +63,38 @@ type Response struct {
 	Body    string              `json:"body"` // base64
 }
 
+// tunnel is the queue of one client machine's requests.
+type tunnel struct {
+	queue    chan Request
+	lastPoll time.Time // guarded by Broker.mu
+}
+
 // Broker is the http.Handler described in the package comment.
 type Broker struct {
 	secret string
 
-	queue chan Request
-
-	mu       sync.Mutex
-	pending  map[string]chan Response
-	lastPoll time.Time
+	mu      sync.Mutex
+	tunnels map[string]*tunnel
+	pending map[string]chan Response
 }
 
 // NewBroker returns a Broker that accepts client calls bearing secret.
 func NewBroker(secret string) *Broker {
 	return &Broker{
 		secret:  secret,
-		queue:   make(chan Request, 64),
+		tunnels: map[string]*tunnel{},
 		pending: map[string]chan Response{},
 	}
+}
+
+// tunnel returns the named tunnel, creating it on first use. b.mu must be held.
+func (b *Broker) tunnel(name string) *tunnel {
+	t, ok := b.tunnels[name]
+	if !ok {
+		t = &tunnel{queue: make(chan Request, 64)}
+		b.tunnels[name] = t
+	}
+	return t
 }
 
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -91,10 +115,11 @@ func (b *Broker) authorized(r *http.Request) bool {
 	return b.secret != "" && subtle.ConstantTimeCompare([]byte(got), []byte(b.secret)) == 1
 }
 
-func (b *Broker) connected() bool {
+func (b *Broker) connected(name string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return time.Since(b.lastPoll) < clientTTL
+	t, ok := b.tunnels[name]
+	return ok && time.Since(t.lastPoll) < clientTTL
 }
 
 func (b *Broker) poll(w http.ResponseWriter, r *http.Request) {
@@ -103,11 +128,12 @@ func (b *Broker) poll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.mu.Lock()
-	b.lastPoll = time.Now()
+	t := b.tunnel(r.URL.Query().Get("tunnel"))
+	t.lastPoll = time.Now()
 	b.mu.Unlock()
 
 	select {
-	case req := <-b.queue:
+	case req := <-t.queue:
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(req)
 	case <-time.After(pollTimeout):
@@ -140,7 +166,8 @@ func (b *Broker) respond(w http.ResponseWriter, r *http.Request, id string) {
 
 // forward queues a request for the client and relays its response.
 func (b *Broker) forward(w http.ResponseWriter, r *http.Request) {
-	if !b.connected() {
+	name := r.Header.Get(TunnelHeader)
+	if !b.connected(name) {
 		http.Error(w, "no local tunnel is connected", http.StatusBadGateway)
 		return
 	}
@@ -163,15 +190,20 @@ func (b *Broker) forward(w http.ResponseWriter, r *http.Request) {
 		b.mu.Unlock()
 	}
 
+	headers := r.Header.Clone()
+	headers.Del(TunnelHeader)
 	req := Request{
 		ID:      id,
 		Method:  r.Method,
 		URI:     r.URL.RequestURI(),
-		Headers: r.Header,
+		Headers: headers,
 		Body:    base64.StdEncoding.EncodeToString(body),
 	}
+	b.mu.Lock()
+	queue := b.tunnel(name).queue
+	b.mu.Unlock()
 	select {
-	case b.queue <- req:
+	case queue <- req:
 	default:
 		forget()
 		http.Error(w, "tunnel is busy", http.StatusServiceUnavailable)
